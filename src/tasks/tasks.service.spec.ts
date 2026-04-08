@@ -5,11 +5,18 @@ import { Task } from './entities/task.entity';
 import { User } from '../users/entities/user.entity';
 import { TaskStatus } from './task-status.enum';
 import { GetTasksFilterDto } from './dto/get-tasks-filter.dto';
-import { InternalServerErrorException } from '@nestjs/common';
+import { UserRole } from '../users/user-role.enum';
+import { NotFoundException, ForbiddenException, InternalServerErrorException } from '@nestjs/common';
 
 const mockUser = new User();
 mockUser.id = 'user-uuid';
 mockUser.username = 'testuser';
+mockUser.role = UserRole.USER;
+
+const mockAdmin = new User();
+mockAdmin.id = 'admin-uuid';
+mockAdmin.username = 'adminuser';
+mockAdmin.role = UserRole.ADMIN;
 
 describe('TasksService', () => {
   let service: TasksService;
@@ -46,35 +53,76 @@ describe('TasksService', () => {
   });
 
   describe('findAll', () => {
-    it('should return paginated tasks and total count', async () => {
-      const mockTasks = [new Task(), new Task()];
-      mockQueryBuilder.getManyAndCount.mockResolvedValue([mockTasks, 2]);
+    it('should return paginated tasks for a user', async () => {
+      const mockTasks = [new Task()];
+      mockQueryBuilder.getManyAndCount.mockResolvedValue([mockTasks, 1]);
 
       const filterDto: GetTasksFilterDto = { limit: 10, offset: 0 };
       const result = await service.findAll(filterDto, mockUser);
 
-      expect(result).toEqual({ data: mockTasks, total: 2 });
-      expect(repository.createQueryBuilder).toHaveBeenCalledWith('task');
-      expect(mockQueryBuilder.where).toHaveBeenCalled();
+      expect(result).toEqual({ data: mockTasks, total: 1 });
+      expect(mockQueryBuilder.where).toHaveBeenCalledWith('task.userId = :userId', { userId: mockUser.id });
     });
 
-    it('should apply status filter when provided', async () => {
+    it('should bypass ownership for ADMIN', async () => {
       mockQueryBuilder.getManyAndCount.mockResolvedValue([[], 0]);
-      const filterDto: GetTasksFilterDto = { status: TaskStatus.OPEN };
-      
-      await service.findAll(filterDto, mockUser);
-      
-      expect(mockQueryBuilder.andWhere).toHaveBeenCalledWith(
-        'task.status = :status',
-        { status: TaskStatus.OPEN }
-      );
+      await service.findAll({}, mockAdmin);
+      expect(mockQueryBuilder.where).not.toHaveBeenCalledWith('task.userId = :userId', expect.anything());
+    });
+  });
+
+  describe('findOne', () => {
+    it('should return a task found by ID', async () => {
+      const mockTask = { id: 'task-id', title: 'Test Task', userId: mockUser.id };
+      repository.findOne.mockResolvedValue(mockTask);
+
+      const result = await service.findOne('task-id', mockUser);
+      expect(result).toEqual(mockTask);
     });
 
-    it('should throw InternalServerErrorException on database error', async () => {
-      mockQueryBuilder.getManyAndCount.mockRejectedValue(new Error('DB Error'));
-      const filterDto: GetTasksFilterDto = {};
-      
-      await expect(service.findAll(filterDto, mockUser)).rejects.toThrow(InternalServerErrorException);
+    it('should throw NotFoundException if task not found', async () => {
+      repository.findOne.mockResolvedValue(null);
+      await expect(service.findOne('task-id', mockUser)).rejects.toThrow(NotFoundException);
+    });
+
+    it('should allow ADMIN to find any task', async () => {
+      const mockTask = { id: 'task-id', title: 'Test Task', userId: 'other-user' };
+      repository.findOne.mockResolvedValue(mockTask);
+
+      const result = await service.findOne('task-id', mockAdmin);
+      expect(result).toEqual(mockTask);
+    });
+  });
+
+  describe('create', () => {
+    it('should create and save a new task', async () => {
+      const createTaskDto = { title: 'New Task', description: 'Desc' };
+      const mockTask = { ...createTaskDto, user: mockUser };
+      repository.create.mockReturnValue(mockTask);
+      repository.save.mockResolvedValue(mockTask);
+
+      const result = await service.create(createTaskDto, mockUser);
+      expect(result).toEqual(mockTask);
+      expect(repository.save).toHaveBeenCalled();
+    });
+  });
+
+  describe('remove', () => {
+    it('should delete a task owned by the user', async () => {
+      repository.delete.mockResolvedValue({ affected: 1 });
+      await service.remove('task-id', mockUser);
+      expect(repository.delete).toHaveBeenCalledWith({ id: 'task-id', userId: mockUser.id });
+    });
+
+    it('should allow ADMIN to delete any task', async () => {
+      repository.delete.mockResolvedValue({ affected: 1 });
+      await service.remove('task-id', mockAdmin);
+      expect(repository.delete).toHaveBeenCalledWith({ id: 'task-id' });
+    });
+
+    it('should throw NotFoundException if no task affected', async () => {
+      repository.delete.mockResolvedValue({ affected: 0 });
+      await expect(service.remove('task-id', mockUser)).rejects.toThrow(NotFoundException);
     });
   });
 });

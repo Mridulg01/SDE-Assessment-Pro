@@ -1,4 +1,4 @@
-import { IsEnum, IsOptional, IsString, IsNumber, Min } from 'class-validator';
+import { IsEnum, IsOptional, IsString, IsNumber, Min, Max } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { TaskStatus } from '../task-status.enum';
 import { Type } from 'class-transformer';
@@ -36,10 +36,12 @@ export class GetTasksFilterDto {
     description: 'Maximum number of results to return (pagination)',
     example: 10,
     default: 10,
+    maximum: 100,
   })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(1)
+  @Max(100)
   limit?: number = 10;
 }
